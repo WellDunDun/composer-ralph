@@ -10,6 +10,8 @@ import os
 import pathlib
 import queue
 import re
+import selectors
+import signal
 import subprocess
 import sys
 import tempfile
@@ -147,15 +149,27 @@ class RPC:
         *,
         verbose: bool = False,
     ) -> None:
-        self.p = subprocess.Popen(
-            command,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            env=env,
-            bufsize=1,
-        )
+        self._use_selector = os.name == "posix"
+        self._wake_r: int | None = None
+        self._wake_w: int | None = None
+        self._closing = threading.Event()
+        self._closed = False
+        if self._use_selector:
+            self._wake_r, self._wake_w = os.pipe()
+            os.set_blocking(self._wake_r, False)
+            os.set_blocking(self._wake_w, False)
+        try:
+            self.p = subprocess.Popen(
+                command,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                env=env,
+                bufsize=0,
+                start_new_session=self._use_selector,
+            )
+        except BaseException:
+            self._close_wake_pipe()
+            raise
         self.q: queue.Queue[dict[str, Any] | Exception] = queue.Queue()
         self.pending: list[dict[str, Any]] = []
         self.tracked_threads: set[str] = set()
@@ -166,26 +180,95 @@ class RPC:
         self._reader = threading.Thread(target=self._read, daemon=True)
         self._reader.start()
 
+    def _close_wake_pipe(self) -> None:
+        for attr in ("_wake_r", "_wake_w"):
+            fd = getattr(self, attr)
+            if fd is not None:
+                setattr(self, attr, None)
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+
+    def _signal_reader_stop(self) -> None:
+        self._closing.set()
+        if self._wake_w is not None:
+            try:
+                os.write(self._wake_w, b"\x00")
+            except OSError:
+                pass
+
     def _log(self, message: str) -> None:
         if self.verbose:
             print(f"[ralph] {message}", file=sys.stderr, flush=True)
 
+    def _enqueue_line(self, raw_line: bytes) -> None:
+        stripped = raw_line.decode("utf-8").strip()
+        if not stripped:
+            return
+        msg = json.loads(stripped)
+        if not isinstance(msg, dict):
+            raise ProtocolError(
+                f"expected JSON object from app-server, got {type(msg).__name__}"
+            )
+        self.q.put(msg)
+
+    def _read_posix(self) -> None:
+        assert self.p.stdout is not None
+        assert self._wake_r is not None
+        stdout_fd = self.p.stdout.fileno()
+        buf = bytearray()
+        with selectors.DefaultSelector() as sel:
+            sel.register(stdout_fd, selectors.EVENT_READ, data="stdout")
+            sel.register(self._wake_r, selectors.EVENT_READ, data="wake")
+            while not self._closing.is_set():
+                events = sel.select(timeout=0.1)
+                if not events:
+                    if self.p.poll() is not None:
+                        # Process exited even if a descendant still holds stdout open.
+                        break
+                    continue
+                stop = False
+                for key, _ in events:
+                    if key.data == "wake":
+                        stop = True
+                        break
+                    chunk = os.read(stdout_fd, 65536)
+                    if not chunk:
+                        stop = True
+                        break
+                    buf.extend(chunk)
+                    while True:
+                        nl = buf.find(b"\n")
+                        if nl == -1:
+                            break
+                        line = bytes(buf[:nl])
+                        del buf[: nl + 1]
+                        self._enqueue_line(line)
+                if stop:
+                    break
+        if buf and not self._closing.is_set():
+            self._enqueue_line(bytes(buf))
+
     def _read(self) -> None:
         try:
             assert self.p.stdout is not None
-            for line in self.p.stdout:
-                stripped = line.strip()
-                if not stripped:
-                    continue
-                msg = json.loads(stripped)
-                if not isinstance(msg, dict):
-                    raise ProtocolError(
-                        f"expected JSON object from app-server, got {type(msg).__name__}"
-                    )
-                self.q.put(msg)
+            if self._use_selector:
+                self._read_posix()
+            else:
+                for raw_line in self.p.stdout:
+                    if self._closing.is_set():
+                        break
+                    self._enqueue_line(raw_line)
         except Exception as exc:
-            self.q.put(exc)
+            if not self._closing.is_set():
+                self.q.put(exc)
         finally:
+            if self.p.stdout is not None:
+                try:
+                    self.p.stdout.close()
+                except OSError:
+                    pass
             rc = self.p.poll()
             suffix = f" (exit code {rc})" if rc is not None else ""
             self.q.put(EOFError(f"app-server closed{suffix}"))
@@ -194,7 +277,7 @@ class RPC:
         if self.p.stdin is None:
             raise ProtocolError("app-server stdin is closed")
         try:
-            self.p.stdin.write(json.dumps(obj) + "\n")
+            self.p.stdin.write((json.dumps(obj) + "\n").encode("utf-8"))
             self.p.stdin.flush()
         except OSError as exc:
             raise ProtocolError(f"failed writing to app-server: {exc}") from exc
@@ -351,33 +434,44 @@ class RPC:
             if not active_exc:
                 self._log(f"thread/unsubscribe({thread_id}) cleanup failed: {exc}")
 
+    def _signal_process(self, sig: int) -> None:
+        if self._use_selector:
+            try:
+                os.killpg(self.p.pid, sig)
+                return
+            except OSError:
+                pass
+        try:
+            if sig == signal.SIGTERM:
+                self.p.terminate()
+            else:
+                self.p.kill()
+        except OSError:
+            pass
+
     def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
         if self.p.stdin is not None:
             try:
                 self.p.stdin.close()
             except OSError:
                 pass
         if self.p.poll() is None:
-            try:
-                self.p.terminate()
-            except OSError:
-                pass
+            self._signal_process(signal.SIGTERM)
             try:
                 self.p.wait(timeout=5)
             except (subprocess.TimeoutExpired, KeyboardInterrupt):
-                try:
-                    self.p.kill()
-                except OSError:
-                    pass
+                self._signal_process(signal.SIGKILL)
                 try:
                     self.p.wait(timeout=5)
                 except (subprocess.TimeoutExpired, KeyboardInterrupt):
                     pass
-        if self.p.stdout is not None:
-            try:
-                self.p.stdout.close()
-            except OSError:
-                pass
+        self._signal_reader_stop()
+        self._reader.join(timeout=2.0)
+        if not self._reader.is_alive():
+            self._close_wake_pipe()
 
 
 def _select_agent_reply(items: list[dict[str, Any]]) -> str:

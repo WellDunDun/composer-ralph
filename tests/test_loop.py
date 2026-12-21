@@ -478,6 +478,40 @@ class TestHelpers(unittest.TestCase):
         with self.assertRaises(ralph.ProtocolError):
             ralph.validate_prediction_text("ok\rspoof")
 
+    @unittest.skipUnless(os.name == "posix", "POSIX inherited pipe shutdown test")
+    def test_rpc_close_does_not_block_on_inherited_stdout_descendant(self) -> None:
+        # Spawn a server that starts a detached sleeping descendant inheriting stdout,
+        # then verify RPC.close() returns promptly without waiting for the descendant.
+        wrapper = (
+            "import json, subprocess, sys, time\n"
+            "child = subprocess.Popen(\n"
+            "    [sys.executable, '-c', 'import time; time.sleep(4)'],\n"
+            "    stdout=sys.stdout,\n"
+            "    stderr=subprocess.DEVNULL,\n"
+            "    start_new_session=True,\n"
+            ")\n"
+            "print(json.dumps({'id': 1, 'result': {'child_pid': child.pid}}), flush=True)\n"
+            "for _ in sys.stdin:\n"
+            "    pass\n"
+        )
+        rpc = ralph.RPC([sys.executable, "-c", wrapper], dict(os.environ), timeout=5)
+        child_pid: int | None = None
+        try:
+            res = rpc.call("initialize", {})
+            child_pid = res["child_pid"]
+            started = time.monotonic()
+            rpc.close()
+            elapsed = time.monotonic() - started
+            self.assertLess(elapsed, 1.5, f"RPC.close() blocked on inherited stdout ({elapsed:.2f}s)")
+            self.assertFalse(rpc._reader.is_alive())
+        finally:
+            rpc.close()
+            if child_pid is not None:
+                try:
+                    os.kill(child_pid, 9)
+                except OSError:
+                    pass
+
 
 if __name__ == "__main__":
     unittest.main()
