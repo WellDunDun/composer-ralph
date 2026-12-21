@@ -1,1 +1,18 @@
-{"name":"composer-ralph","version":"0.1.0","description":"Bounded next-prompt loops using Codex experimental prediction forks.","skills":"./skills/","hooks":"./hooks/hooks.json"}
+{
+  "name": "composer-ralph",
+  "version": "0.1.0",
+  "description": "Bounded next-prompt loops using Codex experimental prediction forks.",
+  "keywords": [
+    "codex",
+    "ralph",
+    "composer-predictions",
+    "app-server"
+  ],
+  "skills": "./skills/",
+  "hooks": "./hooks/hooks.json",
+  "interface": {
+    "displayName": "Composer Ralph",
+    "shortDescription": "Bounded follow-up loops driven by ephemeral prediction forks",
+    "category": "Developer Tools"
+  }
+}
