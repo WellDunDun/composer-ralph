@@ -1,0 +1,17 @@
+test_approval (test_loop.TestLoop.test_approval) ... ok
+test_budget (test_loop.TestLoop.test_budget) ... ok
+test_decline (test_loop.TestLoop.test_decline) ... ok
+test_failed_turn (test_loop.TestLoop.test_failed_turn) ... ok
+test_hook_inert (test_loop.TestLoop.test_hook_inert) ... ok
+test_invalid_fork (test_loop.TestLoop.test_invalid_fork) ... ok
+test_invalid_prediction (test_loop.TestLoop.test_invalid_prediction) ... ok
+test_missing_hook (test_loop.TestLoop.test_missing_hook) ... ok
+test_native_fork_repeated (test_loop.TestLoop.test_native_fork_repeated) ... ok
+test_null (test_loop.TestLoop.test_null) ... ok
+test_one_followup (test_loop.TestLoop.test_one_followup) ... ok
+test_wrong_hook (test_loop.TestLoop.test_wrong_hook) ... ok
+
+----------------------------------------------------------------------
+Ran 12 tests in 1.314s
+
+OK

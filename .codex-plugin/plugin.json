@@ -1,0 +1,1 @@
+{"name":"composer-ralph","version":"0.1.0","description":"Bounded next-prompt loops using Codex experimental prediction forks.","skills":"./skills/","hooks":"./hooks/hooks.json"}
