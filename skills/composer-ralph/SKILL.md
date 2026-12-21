@@ -22,6 +22,6 @@ Optional flags:
 - `--resume <thread-id>`: continue an existing parent thread for additional bounded follow-ups.
 - `--prediction-effort <inherit|none|minimal|low|medium|high>`: reasoning effort override for prediction forks (defaults to `low`).
 - `--verbose`: emit turn/item progress to stderr.
-- `--json`: emit a structured JSON summary on stdout (`parent_thread_id`, `session_id`, `stop_reason`, `turns`, `accepted_predictions`, `error`).
+- `--json`: emit a structured JSON summary on stdout. Normal completion includes `parent_thread_id`, `session_id`, `stop_reason`, `turns`, `accepted_predictions`, and `error` (`null`); early errors and `Ctrl-C` interrupts emit only `stop_reason` and `error`.
 
 Report the parent thread ID, accepted predictions, and why the loop stopped. Do not claim the native Desktop composer itself was operated.

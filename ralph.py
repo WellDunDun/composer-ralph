@@ -118,6 +118,7 @@ def create_receipts_dir(cwd: pathlib.Path) -> Iterator[pathlib.Path]:
     except RuntimeError:
         pass
 
+    selected_tmp: tempfile.TemporaryDirectory[str] | None = None
     for base in candidates:
         try:
             resolved_base = base.resolve()
@@ -128,14 +129,16 @@ def create_receipts_dir(cwd: pathlib.Path) -> Iterator[pathlib.Path]:
             base.mkdir(parents=True, exist_ok=True)
             if os.name == "posix":
                 base.chmod(0o700)
-            with tempfile.TemporaryDirectory(prefix="run-", dir=base) as run_dir:
-                yield pathlib.Path(run_dir)
-                return
+            selected_tmp = tempfile.TemporaryDirectory(prefix="run-", dir=base)
+            break
         except OSError:
             continue
 
-    with tempfile.TemporaryDirectory(prefix="composer-ralph-") as fallback_dir:
-        yield pathlib.Path(fallback_dir)
+    if selected_tmp is None:
+        selected_tmp = tempfile.TemporaryDirectory(prefix="composer-ralph-")
+
+    with selected_tmp as run_dir:
+        yield pathlib.Path(run_dir)
 
 
 class RPC:

@@ -10,6 +10,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 from typing import Any
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -452,23 +453,65 @@ class TestStopHook(unittest.TestCase):
 
 class TestHelpers(unittest.TestCase):
     def test_receipts_dir_prefers_outside_tmpdir_and_cwd(self) -> None:
-        with tempfile.TemporaryDirectory() as workspace:
-            cwd = pathlib.Path(workspace)
-            with ralph.create_receipts_dir(cwd) as receipts:
-                self.assertTrue(receipts.is_dir())
-                resolved = receipts.resolve()
-                self.assertFalse(ralph._is_relative_to(resolved, cwd.resolve()))
-                if not ralph._is_relative_to(
-                    (pathlib.Path.home() / ".cache").resolve(),
-                    pathlib.Path(tempfile.gettempdir()).resolve(),
-                ):
-                    self.assertFalse(
+        with tempfile.TemporaryDirectory() as sandbox_root:
+            root = pathlib.Path(sandbox_root).resolve()
+            cwd = root / "workspace"
+            fake_tmp = root / "tmp"
+            fake_cache = root / "xdg-cache"
+            cwd.mkdir()
+            fake_tmp.mkdir()
+            fake_cache.mkdir()
+            with (
+                mock.patch.dict(os.environ, {"XDG_CACHE_HOME": str(fake_cache)}),
+                mock.patch.object(tempfile, "gettempdir", return_value=str(fake_tmp)),
+            ):
+                with ralph.create_receipts_dir(cwd) as receipts:
+                    self.assertTrue(receipts.is_dir())
+                    resolved = receipts.resolve()
+                    self.assertTrue(
+                        ralph._is_relative_to(resolved, (fake_cache / "composer-ralph").resolve())
+                    )
+                    self.assertFalse(ralph._is_relative_to(resolved, cwd))
+                    self.assertFalse(ralph._is_relative_to(resolved, fake_tmp))
+                self.assertFalse(receipts.exists())
+
+    def test_receipts_dir_fallback_and_no_retry_after_yield(self) -> None:
+        with tempfile.TemporaryDirectory() as sandbox_root:
+            root = pathlib.Path(sandbox_root).resolve()
+            cwd = root / "workspace"
+            cwd.mkdir()
+            blocker = root / "not-a-dir"
+            blocker.write_text("file", encoding="utf-8")
+            with (
+                mock.patch.dict(os.environ, {"XDG_CACHE_HOME": str(blocker)}),
+                mock.patch.object(pathlib.Path, "home", return_value=blocker),
+            ):
+                with ralph.create_receipts_dir(cwd) as receipts:
+                    self.assertTrue(receipts.is_dir())
+                    self.assertTrue(
                         ralph._is_relative_to(
-                            resolved,
+                            receipts.resolve(),
                             pathlib.Path(tempfile.gettempdir()).resolve(),
                         )
                     )
-            self.assertFalse(receipts.exists())
+                self.assertFalse(receipts.exists())
+
+            # An OSError raised inside the `with` body must propagate directly without retrying.
+            fake_cache = root / "cache"
+            fake_tmp = root / "tmp"
+            fake_cache.mkdir()
+            fake_tmp.mkdir()
+            with (
+                mock.patch.dict(os.environ, {"XDG_CACHE_HOME": str(fake_cache)}),
+                mock.patch.object(tempfile, "gettempdir", return_value=str(fake_tmp)),
+            ):
+                created: pathlib.Path | None = None
+                with self.assertRaisesRegex(OSError, "boom"):
+                    with ralph.create_receipts_dir(cwd) as receipts:
+                        created = receipts
+                        raise OSError("boom")
+                assert created is not None
+                self.assertFalse(created.exists())
 
     def test_norm_and_validation(self) -> None:
         self.assertEqual(ralph.norm("Run the tests"), ralph.norm("  run   THE tests. "))
